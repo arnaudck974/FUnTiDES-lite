@@ -32,6 +32,7 @@ class SemProxyOptions
   bool isElastic = false;
   // snapshots
   bool is_snapshots_ = false;
+  bool peak_pressure = false;
   int snap_time_interval_ = 50;
   std::string snap_folder_ = ".";
   std::string recepteur_file_ = "";
@@ -63,7 +64,7 @@ class SemProxyOptions
       throw std::runtime_error("lx/ly/lz must be > 0");
     if ((is_snapshots_ || mode == "in-situ") && snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
-    if (mode == "ad-hoc" && is_snapshots_ && snap_folder_.empty())
+    if (((mode == "ad-hoc" && is_snapshots_) || peak_pressure) && snap_folder_.empty())
       throw std::runtime_error("snapshot folder must not be empty");
   }
 
@@ -113,9 +114,11 @@ class SemProxyOptions
         "is-elastic", "Elastic simulation", cxxopts::value<bool>(o.isElastic))(
         "is-snapshots", "Save pressure snapshots in ad-hoc mode",
         cxxopts::value<bool>(o.is_snapshots_))(
+        "peak-pressure", "Save the maximum absolute pressure at each node over all time steps",
+        cxxopts::value<bool>(o.peak_pressure))(
         "snap-time-interval", "Steps between snapshot writes (ad-hoc) or field analyses (in-situ)",
         cxxopts::value<int>(o.snap_time_interval_))(
-        "snap-folder", "Directory for snapshot files",
+        "snap-folder", "Directory for snapshots and the peak pressure map",
         cxxopts::value<std::string>(o.snap_folder_))(
         "recepteur", "File containing receiver positions",
         cxxopts::value<std::string>(o.recepteur_file_))(
