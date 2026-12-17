@@ -153,6 +153,8 @@ build_backend() {
     local -a configure_args=(--fresh)
     set_backend_affinity "$backend"
     if [[ "$backend" == cuda ]]; then
+        # Both CPU scaling campaigns are done. Restore the original CUDA host policy.
+        export OMP_PROC_BIND="$CUDA_OMP_PROC_BIND"
         cuda=ON
         expected=Cuda
     else
