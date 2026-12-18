@@ -137,13 +137,13 @@ Voici l'ordre avec les configurations fournies :
 | 8 | `tp3_quantization` | CUDA | 6 |
 | 9 | `tp3_peak_pressure` | CUDA | 33 |
 | 10 | `tp3_ppm_formats` | CUDA | 45 |
-| 11 | `tp2_strong_scaling` | OpenMP | 30 |
-| 12 | `tp2_weak_scaling` | OpenMP | 30 |
-| | Total | | **730** |
+| 11 | `tp2_strong_scaling` | OpenMP | 120 |
+| 12 | `tp2_weak_scaling` | OpenMP | 120 |
+| | Total | | **910** |
 
 Les références et essais de précision sont compris. Les essais OpenMP
-mesurent 200 pas chacun. Pour la comparaison des extrema, les deux traitements
-sont mesurés dans une simulation CUDA. La durée réelle dépend de la machine.
+mesurent 200 pas chacun. Pour la comparaison des extrema, chaque traitement
+est mesuré dans une simulation CUDA distincte. La durée réelle dépend de la machine.
 Le lanceur affiche la durée de chaque campagne exécutée et celle du lancement.
 
 Après interruption, relancer la dernière série depuis la même machine et avec
@@ -155,7 +155,7 @@ bash scripts/benchmarks/run_all.sh --resume
 
 Le lanceur saute les campagnes terminées. Il peut vérifier et réutiliser le
 build du premier backend restant. Le strong et le weak scaling reprennent aux
-essais manquants si la configuration, la machine et le binaire sont
+paires d'essais manquantes si la configuration, la machine et le binaire sont
 compatibles. Leurs figures manquantes peuvent être régénérées depuis un CSV
 complet. Pour les autres campagnes interrompues, le lanceur archive les
 mesures partielles et rejoue la campagne concernée. Le modèle CFL utilise la
@@ -177,6 +177,19 @@ budget des pilotes. Le TP1 dispose d'une estimation sans GPU :
 ```sh
 python3 scripts/benchmarks/estimate_storage.py scripts/benchmarks/config.json
 ```
+
+Les figures du TP1 distinguent le calcul du solveur (pression et interpolation
+aux récepteurs), l'initialisation, le calcul des statistiques et l'écriture du
+JSON des résultats. Le temps global couvre la simulation et l'analyse ad-hoc.
+Le calcul des statistiques cumule les analyses des snapshots et des
+sismogrammes pour chaque essai avant le calcul de la médiane des répétitions.
+`workflow_times.svg` détaille aussi les coûts d'écriture, de lecture et d'analyse
+pour chaque type de sortie. `io_share.svg` représente la part des E/S binaires
+dans le temps du workflow. `write_persistence.svg` compare le temps d'écriture
+au temps d'écriture suivi de `fsync`, qui demande la persistance du fichier
+sur le stockage. `volume_model.svg` représente les volumes binaires mesurés
+et vérifiés, maillage compris pour les snapshots. Les volumes théoriques
+restent disponibles dans les CSV, avec l'extrapolation à 19 milliards de nœuds.
 
 Le script `run_tp2.sh` reste disponible pour enchaîner ses quatre études
 historiques. Lancé directement, il exécute les deux scalings OpenMP, puis les
@@ -311,7 +324,7 @@ python3 scripts/benchmarks/compare.py scripts/benchmarks/compare_config.json --c
 python3 scripts/benchmarks/compare.py scripts/benchmarks/compare_config.json --cases S M L --data sismograms
 ```
 
-`--cases` defaults to S M L; `--data` defaults to both independent campaigns.
+Without `--cases`, all seven configured sizes are used; `--data` defaults to both independent campaigns.
 Edit sizes, repetitions, physics and `precision_intervals` in the configuration.
 Paths are relative to that JSON. Use the same executable and resource settings
 throughout; for OpenMP, set `OMP_NUM_THREADS` before launching Python. This is
@@ -330,46 +343,49 @@ are streamed into JSON at selected steps; receiver statistics are written at the
 end. No raw pressure histories are kept in situ. Reads of pressure in memory
 belong to statistical calculation; raw disk reads occur only in ad-hoc.
 
-Snapshots also get one in-situ reference at every step, then actual ad-hoc
-outputs for each configured precision interval. The first timed ad-hoc trial is
-reused at the timing cadence. These extra runs are excluded from timing medians.
-The script prints the simulation count and estimated raw snapshot storage;
-saving at k=1 can require substantial space. With default configuration, group S
-and both data types run 25 simulations (20 timing + 5 precision).
+Snapshots also get one in-situ reference at every step for S, M and L.
+The precision study selects indices 0, k, 2k, ... from that reference for
+each configured interval. Real ad-hoc trials validate the sampled values at the
+timing cadence. These reference runs are excluded from timing medians.
+With `--cases S` and both data types, the default configuration runs
+21 simulations (20 timed runs and one precision reference).
 
-The fixed `benchmarks/results/ad-hoc-vs-in-situ-<backend>/` directory contains
+The `benchmarks/results/ad-hoc-vs-in-situ-<backend>/` campaign contains
 independent runs, logs, configuration/environment copies and progressive CSV
 files. `<backend>` is the actual backend, such as `cuda`, `openmp` or `vector`:
 
 - `runs.csv`: every timed run; `summary.csv`: medians by type, size and mode.
 - `validation.csv`: paired statistics and absolute differences, without an
   arbitrary acceptance threshold. Invalid files/metadata still cause an error.
-- `precision.csv`: actual snapshot peaks and temporal means for each k and the
-  in-situ reference; not a physical exact solution.
+- `workflow_pairs.csv`: time gain computed for each ad-hoc/in-situ pair.
+- `precision.csv`: peak loss and temporal mean error for each k, relative to
+  the in-situ reference at every step.
+- `sampling_validation.csv`: comparison of actual ad-hoc statistics with the
+  full and subsampled in-situ reference at the timing cadence.
 
 After all measurements, the script puts SVGs in the campaign's `figures/`
-subdirectory. CSVs and `statistics.html` remain at the campaign root:
+subdirectory. CSVs remain at the campaign root:
 
 - `costs_snapshots.svg`, `costs_sismograms.svg`: log time axis, separate raw
-  write, raw read, statistics calculation and statistics JSON write curves.
-  Zero raw in-situ I/O is stated explicitly and omitted from the log axis.
+  write with fsync, raw read, statistics calculation and statistics JSON write
+  with fsync curves. Zero raw in-situ I/O is omitted from the log axis.
 - `total_snapshots.svg`, `total_sismograms.svg`: actual complete workflow times
   from the independent campaigns, including physics and all result writes.
+- `workflow_gain.svg`: median and min–max of paired time gains,
+  `100 * (T_ad-hoc - T_in-situ) / T_ad-hoc`.
 - `writes.svg`: grouped bars, rows for snapshots/signals, columns for total
-  write time and volume (raw + statistics). Values are labelled above bars.
+  persistence time and volume (raw + statistics).
 - `peak_evolution_n*.svg`: in-situ maximum absolute pressure at every step versus
-  actual ad-hoc sample points. No additional error-curve figure.
-- `statistics.html`: four tables: full time/storage, operation medians, snapshot
-  quality by cadence, and per-receiver statistical values from the first trial.
-  It contains no figures and is generated once, outside the timed workflows.
+  actual ad-hoc sample points.
+- `temporal_precision.svg`: impact of snapshot cadence on peak loss and
+  absolute error of the temporal mean of spatially averaged pressure.
 
-Performance figures display medians only. Raw individual results remain in CSV.
+Performance figures display medians and min–max dispersion. Raw individual results remain in CSV.
 Different Python/NumPy and C++/Kokkos implementations affect analysis costs;
-GPU/host transfer times are not isolated. Disk caches are not explicitly
-controlled. Logs, metric files and reporting artifacts are excluded from data
-volume totals. The referenced measurement-methodology annex is absent from
-the supplied `doc/` files. Compilation and actual backend execution remain to
-be checked locally.
+implicit GPU/host transfers are included in the phases accessing the data.
+Outputs are synchronized with fsync; reads occur immediately afterwards
+without dropping the system cache. Logs, metric files and reporting artifacts
+are excluded from data volume totals.
 
 ## Comparaison des extrema CPU hôte / GPU
 
@@ -377,11 +393,11 @@ Le code est fourni ; la compilation et la validation CUDA restent à effectuer
 sur la machine GPU. Les vérifications locales ne constituent pas une mesure GPU.
 
 ```sh
-python3 scripts/benchmarks/compare.py scripts/benchmarks/cpu_gpu_config.json --compare-cpu-gpu --cases S M L
+python3 scripts/benchmarks/compare.py scripts/benchmarks/config.json --compare-cpu-gpu --cases S M L
 ```
 
-Le fichier dédié contient seulement exécutable, tailles, répétitions et paramètres
-physiques. Le pilote lance deux chemins in-situ sur le même exécutable CUDA :
+Le pilote utilise la configuration partagée et lance deux chemins in-situ
+sur le même exécutable CUDA :
 `--extrema-backend cpu` (parcours séquentiel après mise à disposition sur l'hôte)
 et `--extrema-backend kokkos` (réduction GPU et retour des résultats).
 Seuls les extrema changent de lieu de calcul, pas l'onde ni moyenne/variance.
@@ -390,19 +406,21 @@ Kokkos/OpenMP permet de vérifier les chemins localement après compilation,
 mais le pilote `--compare-cpu-gpu` exige CUDA et refuse de le présenter comme GPU.
 
 Pour trois tailles et cinq répétitions, 30 simulations sont lancées, sans
-snapshots bruts. Le dossier `results/extrema-cpu-vs-gpu/` contient
-`runs.csv`, `summary.csv`, `extrema.csv`, `cpu_gpu.html`,
+snapshots bruts. Le dossier `benchmarks/results/extrema-cpu-vs-gpu/` contient
+`runs.csv`, `summary.csv`, `extrema.csv`,
 la configuration, l'environnement et les fichiers de chaque essai.
-La figure de comparaison est dans `figures/`.
+Les quatre figures de comparaison sont dans `figures/`.
 La génération du rapport et des figures est hors des chronomètres.
 
 ## Strong scaling Kokkos/OpenMP
 
-Cette expérience mesure le calcul sur un maillage fixe de `60 × 60 × 60` éléments.
+Cette expérience compare les workflows ad-hoc et in-situ sur un maillage fixe
+de `40 × 40 × 40` éléments.
 Elle utilise un build Release avec Kokkos/OpenMP et fait varier le nombre
 de threads de 1 à 6. Les paramètres `timemax = 0.2` et `dt = 0.001` donnent
-200 pas par essai. Chaque nombre de threads est testé cinq fois. Le parcours
-est inversé une répétition sur deux.
+200 pas par essai. Chaque combinaison de threads, de mode et de type de sortie
+est testée cinq fois. Cela représente 120 simulations. Le parcours des nombres
+de threads et l'ordre des deux modes sont inversés une répétition sur deux.
 
 Depuis la racine du projet, avec NumPy et Matplotlib disponibles :
 
@@ -410,28 +428,41 @@ Depuis la racine du projet, avec NumPy et Matplotlib disponibles :
 python3 scripts/benchmarks/strong_scaling.py scripts/benchmarks/strong_scaling_config.json
 ```
 
-Le pilote configure le solveur pour mesurer le calcul sans snapshots,
-interpolation aux récepteurs ni statistiques. La figure utilise le temps de
-calcul par pas issu de `metrics.json`. Le temps mural du processus complet
-est également enregistré dans `runs.csv`.
+Les snapshots et les sismogrammes sont étudiés séparément. Les deux modes
+analysent les mêmes instants (tous les 20 pas pour les snapshots et chaque pas
+pour les récepteurs, avec la configuration fournie). Les écritures sont suivies
+de `fsync`. Le post-traitement Python ad-hoc utilise un seul cœur, le premier
+de la liste sélectionnée. Le temps du workflow couvre la simulation et les
+traitements nécessaires pour produire les statistiques. Les temps détaillés
+et les volumes sont enregistrés dans `runs.csv`.
+
+Le paramètre `protocol` vaut `workflow`. Le protocole `compute` reste disponible
+pour mesurer uniquement le solveur.
 
 Le champ `cpu_ids` contient les identifiants des processeurs logiques à
 utiliser, dans l'ordre souhaité, avec un seul identifiant par cœur physique.
 Pour un processeur hybride, sélectionner des cœurs du même type dans
 l'affinité disponible. Pour chaque valeur de `p`, le pilote utilise les `p`
 premiers identifiants et fixe l'affinité du processus avec `taskset`.
-Une liste vide utilise les cœurs accessibles avec
-`OMP_PLACES=cores` et `OMP_PROC_BIND=close`. Les réglages OpenMP figurent dans
+Avec `protocol: workflow`, une liste vide sélectionne automatiquement un CPU
+logique par cœur physique, en privilégiant les cœurs de performance si les
+groupes matériels d'un processeur Intel hybride sont disponibles. Le pilote
+utilise les premiers `p` CPU sélectionnés et vérifie leur placement.
+Les réglages OpenMP figurent dans
 `environment.json` et les affinités affichées par OpenMP dans les
 `openmp_affinity.json` de chaque essai. À un thread avec `cpu_ids` renseigné,
 le pilote peut relever le CPU de la commande `taskset` si OpenMP ne l'affiche pas.
 
 `benchmarks/results/strong-scaling/` contient `runs.csv`, `summary.csv`
-et `figures/strong_scaling.svg`. La courbe représente
-`T₁/Tₚ`, le rapport entre le temps médian à un thread et celui à `p`
-threads. La bande min–max utilise la même référence médiane à un thread.
-La droite idéale vaut `p`. Les cinq essais sont conservés dans le CSV et
-les 200 pas comprennent les premiers pas de chaque exécution.
+et les figures `figures/strong_scaling_snapshots.svg` et
+`figures/strong_scaling_sismograms.svg`. Chacune montre le temps de calcul du
+solveur, le temps du workflow complet et son accélération `S(p) = T₁/Tₚ`.
+`T₁` et `Tₚ` sont les médianes des temps pour un et `p` threads, pour chaque
+mode et chaque type de sortie. La droite idéale vaut `p`. L'efficacité forte
+`100 × S(p)/p` est aussi enregistrée dans `summary.csv`. Les bandes min–max
+des accélérations utilisent la même référence médiane à un thread.
+Les cinq essais sont conservés dans le CSV et les 200 pas comprennent les
+premiers pas de chaque exécution.
 
 ## Weak scaling Kokkos/OpenMP
 
@@ -453,14 +484,19 @@ python3 scripts/benchmarks/weak_scaling.py scripts/benchmarks/weak_scaling_confi
 | 5 | 40 × 40 × 25 | 8 000 |
 | 6 | 40 × 40 × 30 | 8 000 |
 
-Les règles du strong scaling s'appliquent au placement OpenMP, aux 200 pas
-et aux cinq répétitions. Les résultats se trouvent dans
-`benchmarks/results/weak-scaling/`. La figure `figures/weak_scaling.svg`
-affiche l'efficacité `100 × T₁/Tₚ` et la dispersion min–max normalisée par
-la même référence. L'efficacité idéale vaut 100 %.
+Les règles du strong scaling s'appliquent au placement OpenMP, aux 200 pas,
+aux modes, aux types de sortie et aux cinq répétitions, soit 120 simulations.
+Les résultats se trouvent dans `benchmarks/results/weak-scaling/`.
+Les figures `figures/weak_scaling_snapshots.svg` et
+`figures/weak_scaling_sismograms.svg` montrent les temps du solveur et du
+workflow complet, puis l'efficacité faible du workflow `100 × T₁/Tₚ`.
+L'efficacité idéale vaut 100 %. La dispersion est normalisée par la même
+référence médiane à un thread pour chaque type de sortie et chaque mode.
+Le nombre d'éléments par thread reste fixe. Le nombre de nœuds partagés
+par thread peut varier légèrement et le nombre de récepteurs reste constant.
 
 Avec `run_all.sh`, les figures se trouvent dans `benchmark/figure/`, sous
-la campagne correspondante. `--resume` reprend au premier essai manquant.
+la campagne correspondante. `--resume` reprend à la première paire incomplète.
 Les CSV complets des anciennes campagnes permettent de régénérer leurs
 figures de workflow. Pour lancer le nouveau protocole après une ancienne
 série, démarrer une nouvelle série avec `run_all.sh` sans `--resume`.
