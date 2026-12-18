@@ -61,6 +61,10 @@ struct SemProxyMetrics
   std::size_t slice_node_count = 0;
   int slice_count = 0;
   double slice_extraction_seconds = 0, slice_write_seconds = 0, slice_mb = 0;
+  std::size_t ppm_count = 0;
+  double ppm_position = 0, ppm_extraction_seconds = 0, ppm_render_seconds = 0, ppm_write_seconds = 0;
+  std::optional<double> ppm_fsync_seconds;
+  std::uintmax_t ppm_bytes = 0;
   std::size_t receiver_count = 0;
   std::string extrema_backend;
   std::string execution_space;

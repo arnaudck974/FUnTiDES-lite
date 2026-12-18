@@ -547,11 +547,8 @@ void SEMproxy::run()
 
     if (is_slices_ && indexTimeSample % snap_time_interval_ == 0)
     {
-      const auto startSliceTime = Clock::now();
       // Vector keeps the latest pressure in the solver's own array.
       saveSlice(indexTimeSample, solverData.m_pnGlobal);
-      metrics_.snapshot_write_seconds +=
-          std::chrono::duration<double>(Clock::now() - startSliceTime).count();
     }
 
     if (process_snapshots_ && (quantize_bits_ != 0 || rle_) &&
@@ -1108,6 +1105,8 @@ void SEMproxy::saveBinarySlice(int timestep, const arrayReal& pressure)
 
 void SEMproxy::saveSlice(int timestep, const arrayReal& pressure)
 {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
   if (slice_nodes_.empty()) selectSliceNodes();
 
   const int a0 = (slice_plane_ == "yz") ? 1 : 0;
@@ -1122,8 +1121,22 @@ void SEMproxy::saveSlice(int timestep, const arrayReal& pressure)
 
   const auto path = std::filesystem::path(snap_folder_) /
     ("slice_" + std::to_string(timestep) + ".ppm");
-  writeSlicePPM(path.string(), nodes, 512, 512, ppm_binary_);
-  metrics_.snapshot_mb += static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+  const auto extracted = Clock::now();
+  const auto timing = writeSlicePPM(path.string(), nodes, 512, 512, ppm_binary_, fsync_outputs_);
+  const auto bytes = std::filesystem::file_size(path);
+  const double extraction = std::chrono::duration<double>(extracted - start).count();
+  ++metrics_.ppm_count;
+  metrics_.ppm_position = metrics_.slice_position;
+  metrics_.ppm_extraction_seconds += extraction;
+  metrics_.ppm_render_seconds += timing.render_seconds;
+  metrics_.ppm_write_seconds += timing.write_seconds;
+  metrics_.ppm_bytes += bytes;
+  if (fsync_outputs_)
+    metrics_.ppm_fsync_seconds = metrics_.ppm_fsync_seconds.value_or(0) + timing.fsync_seconds;
+  // Keep the existing P3/P6 aggregate timer and record the subphases separately.
+  metrics_.snapshot_write_seconds += std::chrono::duration<double>(Clock::now() - start).count()
+                                     - timing.fsync_seconds;
+  metrics_.snapshot_mb += static_cast<double>(bytes) / 1e6;
 }
 void SEMproxy::saveQuantizedSnapshot(int timestep, const arrayReal& pressure)
 {

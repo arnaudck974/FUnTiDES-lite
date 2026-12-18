@@ -162,6 +162,18 @@ static void saveMetrics(const SemProxyMetrics& metrics)
     writeOptionalSeconds(output, metrics.slice_fsync_seconds);
     output << ", \"size_mb\": " << metrics.slice_mb << "}";
   }
+  if (metrics.ppm_count)
+  {
+    output << ",\n  \"ppm\": {\"frames\": " << metrics.ppm_count
+           << ", \"position\": " << metrics.ppm_position
+           << ", \"extraction_seconds\": " << metrics.ppm_extraction_seconds
+           << ", \"render_seconds\": " << metrics.ppm_render_seconds
+           << ", \"write_seconds\": " << metrics.ppm_write_seconds
+           << ", \"size_bytes\": " << metrics.ppm_bytes
+           << ", \"fsync_seconds\": ";
+    writeOptionalSeconds(output, metrics.ppm_fsync_seconds);
+    output << '}';
+  }
   if (metrics.quantize_bits != 0)
     output << ",\n  \"quantization\": {\"bits\": " << metrics.quantize_bits
            << ", \"rle\": " << (metrics.quantized_rle ? "true" : "false")

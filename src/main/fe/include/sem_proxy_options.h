@@ -136,7 +136,7 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.mode))(
         "outputs", "Outputs/analyses to enable: both (default) | snapshots | sismograms",
         cxxopts::value<std::string>(o.outputs))(
-        "fsync-outputs", "Sync each raw snapshot, mesh, sismogram, binary slice and statistics file",
+        "fsync-outputs", "Sync each raw snapshot, mesh, sismogram, binary slice, PPM and statistics file",
         cxxopts::value<bool>(o.fsync_outputs))(
         "no-phase-timers", "Disable phase timers for the raw ad-hoc snapshots workflow",
         cxxopts::value<bool>(o.no_phase_timers))(
