@@ -96,6 +96,7 @@ def read_metrics(path, workflow_seconds, expected_nodes, params):
     ))
     workflow = {
         "workflow_seconds": workflow_seconds,
+        "statistics_analysis_seconds": values["snapshots_analysis_seconds"] + values["sismos_analysis_seconds"],
         "io_seconds": io_seconds,
         "io_compute_ratio": io_seconds / values["compute_seconds"],
         "io_share_percent": 100 * io_seconds / workflow_seconds,
@@ -177,8 +178,9 @@ def plot_summary(summary, output, plt):
         plt.close(fig)
 
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
-    for metric, label in (("workflow_seconds", "Workflow complet"), ("compute_seconds", "Calcul"),
+    for metric, label in (("workflow_seconds", "Workflow complet"), ("compute_seconds", "Calcul du solveur"),
                           ("initialization_seconds", "Initialisation"),
+                          ("statistics_analysis_seconds", "Calcul des statistiques"),
                           ("statistics_persistence_seconds", "JSON (écriture + fsync)")):
         draw(axes[0], metric, label)
     format_axis(axes[0], "Durées globales", "Temps (s)", log_y=True)
@@ -210,10 +212,8 @@ def plot_summary(summary, output, plt):
     fig, ax = plt.subplots(figsize=(8, 4.5))
     for key, label, color in (("snapshot", "Snapshots avec maillage", "#2878b5"),
                               ("sismogram", "Sismogrammes", "#d66a14")):
-        ax.plot(nodes, [r["median"] for r in series(f"theoretical_{key}_mb")], color=color,
-                label=f"{label} · modèle")
-        ax.plot(nodes, [r["median"] for r in series(f"{key}_mb")], "o", color=color, fillstyle="none",
-                markersize=8, label=f"{label} · mesures")
+        ax.plot(nodes, [r["median"] for r in series(f"{key}_mb")], "o-", color=color,
+                markersize=4, label=label)
     format_axis(ax, "Volumes binaires par essai", "Volume (MB)", log_y=True)
     save(fig, "volume_model.svg")
 

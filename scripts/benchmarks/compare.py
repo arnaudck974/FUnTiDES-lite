@@ -347,7 +347,7 @@ def plot_precision(precision, output, plt):
         ax.set_ylim(bottom=0)
         ax.grid(alpha=.25)
         ax.legend()
-    fig.suptitle("Sous-échantillonnage des statistiques in-situ · indices 0, k, 2k…")
+    fig.suptitle("Impact de la fréquence des snapshots sur la précision")
     fig.savefig(output / "temporal_precision.svg")
     plt.close(fig)
 
