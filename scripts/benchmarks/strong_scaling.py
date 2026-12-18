@@ -36,7 +36,7 @@ def process_environment(threads, config=None):
     settings.update(OMP_NUM_THREADS=str(threads), KOKKOS_NUM_THREADS=str(threads),
                     OMP_THREAD_LIMIT=str(threads), OMP_DYNAMIC="FALSE",
                     OMP_PROC_BIND="spread", OMP_PLACES="cores")
-    if config and config.get("protocol") == "compute":
+    if config and config.get("protocol") in ("compute", "workflow"):
         settings.update(OMP_PROC_BIND="close", OMP_DISPLAY_AFFINITY="TRUE",
                         OMP_AFFINITY_FORMAT="OpenMP CPU %A")
         if config["cpu_ids"]:
@@ -53,6 +53,15 @@ def check_runtime(text, threads):
         raise ValueError(f"Pool Kokkos différent des {threads} threads demandés ; recompiler ou vérifier les ressources")
 
 
+def check_affinity(log, selected, threads, directory):
+    affinity = sorted(set(re.findall(r"^OpenMP CPU (.+)$", log, re.MULTILINE)))
+    if selected and threads == 1 and not affinity:
+        affinity = [str(selected[0])]
+    if selected and set(affinity) != set(map(str, selected)):
+        raise ValueError(f"Placement OpenMP différent des CPU demandés dans {directory}")
+    (directory / "openmp_affinity.json").write_text(json.dumps(affinity) + "\n", encoding="utf-8")
+
+
 def execute(config, kind, mode, threads, directory, receivers, analyzer):
     size = config["size"]
     interval = config["parameters"]["snap-time-interval"]
@@ -61,8 +70,14 @@ def execute(config, kind, mode, threads, directory, receivers, analyzer):
     directory.mkdir()
     args = command(config, size, kind, mode, interval, receivers)
     args.append(f"--kokkos-num-threads={threads}")
-    simulation_env = process_environment(threads)
-    analysis_env = process_environment(1)
+    persistent = config.get("protocol") == "workflow"
+    selected = config.get("cpu_ids", [])[:threads]
+    if persistent:
+        args.append("--fsync-outputs")
+    if selected:
+        args = ["taskset", "--cpu-list", ",".join(map(str, selected)), *args]
+    simulation_env = process_environment(threads, config)
+    analysis_env = process_environment(1, config if persistent else None)
     # The same wall clock covers every child process of the workflow.
     start = perf_counter()
     run_command(args, directory, "simulation", simulation_env)
@@ -70,11 +85,18 @@ def execute(config, kind, mode, threads, directory, receivers, analyzer):
         args = [sys.executable, str(analyzer)]
         args.extend(["--snapshots", "snapshots", "--dt", str(config["parameters"]["dt"])]
                     if kind == "snapshots" else ["--sismos", "sismos.bin"])
+        if persistent:
+            args.append("--fsync-outputs")
+        if selected:
+            args = ["taskset", "--cpu-list", str(selected[0]), *args]
         run_command(args, directory, "analysis", analysis_env)
     elapsed = perf_counter() - start
     # Reporting and metadata checks are outside the measured workflow.
-    check_runtime((directory / "simulation.log").read_text(encoding="utf-8"), threads)
-    values, stats, samples = read_run(directory, kind, mode, elapsed, size, config, interval)
+    log = (directory / "simulation.log").read_text(encoding="utf-8")
+    check_runtime(log, threads)
+    if persistent:
+        check_affinity(log, selected, threads, directory)
+    values, stats, samples = read_run(directory, kind, mode, elapsed, size, config, interval, fsync=persistent)
     for metric in TIMERS:
         if values[metric] <= 0:
             raise ValueError(f"Durée nulle pour {metric} dans {directory}")
@@ -118,12 +140,7 @@ def execute_compute(config, trial, directory):
     compute = sim["compute_seconds"]
     if not math.isfinite(compute) or compute <= 0:
         raise ValueError(f"Temps de calcul invalide dans {directory}")
-    affinity = sorted(set(re.findall(r"^OpenMP CPU (.+)$", log, re.MULTILINE)))
-    if selected and threads == 1 and not affinity:
-        affinity = [str(selected[0])]
-    if selected and set(affinity) != set(map(str, selected)):
-        raise ValueError(f"Placement OpenMP différent des CPU demandés dans {directory}")
-    (directory / "openmp_affinity.json").write_text(json.dumps(affinity) + "\n", encoding="utf-8")
+    check_affinity(log, selected, threads, directory)
     return {"workflow_seconds": elapsed, "compute_seconds": compute,
             "compute_per_step_seconds": compute / trial["samples"]}
 
@@ -189,6 +206,10 @@ def scaling_summary(records, *, weak=False):
                 ratio = baseline[key] / stats["median"]
                 # Weak scaling keeps the work per thread fixed.
                 item["efficiency"] = 100 * ratio / (1 if weak else p)
+                # Normalize dispersion by the same median one-thread reference.
+                scale = 100 if weak else 1
+                item["ratio_min"] = scale * baseline[key] / stats["max"]
+                item["ratio_max"] = scale * baseline[key] / stats["min"]
                 if not weak:
                     item["speedup"] = ratio
             summary.append(item)
@@ -196,51 +217,48 @@ def scaling_summary(records, *, weak=False):
 
 
 def plot_scaling(summary, output, config, plt, threads, workload, *, weak=False):
-    """Use one row per timer and the same scaling axes for both rows."""
+    """Compare solver time, full workflow time and workflow scaling."""
     scaling = "weak" if weak else "strong"
-    columns = [("median", "Temps médian (s)"), ("efficiency", "Efficacité (%)")]
-    if not weak:
-        columns.insert(1, ("speedup", "Accélération T(1) / T(p)"))
+    panels = [("compute_seconds", "median", "Calcul du solveur", "Temps (s)"),
+              ("workflow_seconds", "median", "Workflow complet", "Temps (s)"),
+              ("workflow_seconds", "efficiency" if weak else "speedup",
+               "Efficacité du workflow" if weak else "Accélération du workflow",
+               "Efficacité faible (%)" if weak else "Accélération T(1) / T(p)")]
 
     for kind, title in (("snapshots", "Snapshots"), ("sismograms", "Sismogrammes")):
-        fig, axes = plt.subplots(2, len(columns), figsize=(4.5 * len(columns), 6.6),
+        fig, axes = plt.subplots(1, len(panels), figsize=(13.5, 4.6),
                                  sharex=True, layout="constrained")
-        for col, (metric, label) in enumerate(columns):
-            axes[0, col].set_title(label)
-            if metric != "median":
-                axes[1, col].sharey(axes[0, col])
-
-        for row, (timer, label) in enumerate(TIMERS.items()):
-            axes[row, 0].set_ylabel(label, weight="bold")
+        for ax, (timer, metric, label, ylabel) in zip(axes, panels):
+            ax.set(title=label, ylabel=ylabel)
             for mode in MODES:
                 values = {r["threads"]: r for r in summary if r["data"] == kind
                           and r["mode"] == mode and r["metric"] == timer}
-                for ax, (metric, _) in zip(axes[row], columns):
-                    ax.plot(threads, [values[p][metric] for p in threads], label=mode,
-                            color=MODE_COLORS[mode], linestyle=STYLES[mode],
-                            marker=MARKERS[mode], linewidth=2)
-            if not weak:
-                axes[row, 1].plot(threads, threads, ":", color="0.4", zorder=1)
-            axes[row, -1].axhline(100, linestyle=":", color="0.4", label="Idéal", zorder=1)
-
-        for ax in axes.flat:
+                lower, upper = ("min", "max") if metric == "median" else ("ratio_min", "ratio_max")
+                ax.fill_between(threads, [values[p][lower] for p in threads],
+                                [values[p][upper] for p in threads], color=MODE_COLORS[mode], alpha=.15)
+                ax.plot(threads, [values[p][metric] for p in threads], label=mode,
+                        color=MODE_COLORS[mode], linestyle=STYLES[mode],
+                        marker=MARKERS[mode], linewidth=2)
+            if metric != "median":
+                ax.plot(threads, [100] * len(threads) if weak else threads, ":",
+                        color="0.4", label="Idéal", zorder=1)
             ax.set_xticks(threads)
             ax.set_ylim(bottom=0)
+            ax.set_xlabel("Threads CPU")
             ax.grid(axis="y", alpha=.22)
             ax.spines[["top", "right"]].set_visible(False)
-        for ax in axes[1]:
-            ax.set_xlabel("Threads CPU")
-        handles, labels = axes[0, -1].get_legend_handles_labels()
+        handles, labels = axes[-1].get_legend_handles_labels()
         fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, handlelength=3)
-        fig.get_layout_engine().set(rect=(0, .07, 1, .93))
+        fig.get_layout_engine().set(rect=(0, .09, 1, .93))
         cadence = f"k = {config['parameters']['snap-time-interval']}" if kind == "snapshots" else "chaque pas"
-        fig.suptitle(f"{title} · {scaling} scaling OpenMP · {workload} · {cadence}", weight="bold")
+        fig.suptitle(f"{title} · {scaling} scaling OpenMP · {workload} · {cadence}\nMédiane et min–max",
+                     weight="bold")
         fig.savefig(output / f"{scaling}_scaling_{kind}.svg")
         plt.close(fig)
 
 
 def plot_results(summary, output, config, plt):
-    plot_scaling(summary, output, config, plt, config["threads"], f"N = {config['size']} fixe")
+    plot_scaling(summary, output, config, plt, config["threads"], f"{config['size']}³ éléments")
 
 
 def trial_plan(config, cases):
@@ -266,9 +284,12 @@ MEASUREMENTS = ("workflow_seconds", "simulation_seconds", "compute_seconds", "wr
                 "raw_mb", "read_seconds", "analysis_seconds", "write_statistics_seconds",
                 "statistics_mb", "write_seconds", "total_mb")
 COMPUTE_MEASUREMENTS = ("workflow_seconds", "compute_seconds", "compute_per_step_seconds")
+PERSISTENT_MEASUREMENTS = MEASUREMENTS + ("raw_fsync_seconds", "statistics_fsync_seconds",
+                                         "raw_persistence_seconds", "statistics_persistence_seconds",
+                                         "write_persistence_seconds")
 
 
-def saved_trials(path, plan):
+def saved_trials(path, plan, protocol=None):
     """Only reuse a validated prefix of the exact experimental schedule."""
     records = []
     if path.is_symlink():
@@ -277,6 +298,8 @@ def saved_trials(path, plan):
         return records
     compute = "mode" not in plan[0]
     columns = COMPUTE_MEASUREMENTS if compute else MEASUREMENTS
+    if protocol == "workflow":
+        columns = PERSISTENT_MEASUREMENTS
     with path.open(newline="", encoding="utf-8") as source:
         reader = csv.DictReader(source)
         if reader.fieldnames != [*plan[0], *columns]:
@@ -342,7 +365,7 @@ def restore_scaling(output, figures, weak):
     else:
         cases = scaling_cases
     plan = list(trial_plan(config, cases(config)))
-    records = saved_trials(output / "runs.csv", plan)
+    records = saved_trials(output / "runs.csv", plan, config.get("protocol"))
     if len(records) != len(plan):
         return False
     write_scaling_outputs(config, records, output, figures, weak=weak)
@@ -390,7 +413,7 @@ def run_trials(config, info, cases, configurations, resume):
     analyzer = Path(__file__).resolve().parents[1] / "analyze.py"
     receivers = output / "receivers.txt"
     receiver_count = None if compute else count_receivers(receivers)
-    records = saved_trials(output / "runs.csv", plan) if resume else []
+    records = saved_trials(output / "runs.csv", plan, config.get("protocol")) if resume else []
     pending = plan[len(records):]
     print(f"{name} : {len(records)} essais conservés, {len(pending)} à exécuter.", flush=True)
     if not compute:
@@ -429,6 +452,9 @@ def run_trials(config, info, cases, configurations, resume):
 def run_scaling(config, cases, configurations, resume):
     threads = list(configurations)
     info = scaling_environment(config, threads)
+    if config.get("protocol") == "workflow":
+        for current in configurations.values():
+            current["cpu_ids"] = config["cpu_ids"]
     output, work, records = run_trials(config, info, cases, configurations, resume)
     figures = output / "figures"
     write_scaling_outputs(config, records, output, figures, weak="cases" in config)
@@ -443,6 +469,33 @@ def scaling_environment(config, threads):
     if max(threads) > limit:
         raise ValueError(f"Le scaling demande {max(threads)} threads pour {limit} cœurs disponibles")
     cpus = config.get("cpu_ids", [])
+    if config.get("protocol") == "workflow":
+        # Select one logical CPU per physical core. On Intel hybrid CPUs, prefer
+        # a homogeneous PMU group instead of mixing performance and efficiency cores.
+        candidates = resources["affinity_cpus"]
+        groups = []
+        for pmu in ("cpu_core", "cpu_atom"):
+            path = Path("/sys/devices") / pmu / "cpus"
+            if not path.is_file():
+                continue
+            allowed = set()
+            for entry in path.read_text().strip().split(","):
+                bounds = list(map(int, entry.split("-")))
+                allowed.update(range(bounds[0], bounds[-1] + 1))
+            groups.append([cpu for cpu in candidates if cpu in allowed])
+        if groups and cpus and not any(set(cpus).issubset(group) for group in groups):
+            raise ValueError("cpu_ids mélange des cœurs de types différents")
+        if not cpus:
+            for group in groups or [candidates]:
+                available = {}
+                for cpu in group:
+                    available.setdefault(cpu_core(cpu), cpu)
+                if len(available) >= max(threads):
+                    cpus = list(available.values())[:max(threads)]
+                    break
+            if not cpus:
+                raise ValueError("Nombre de cœurs physiques de même type insuffisant pour le scaling")
+            config["cpu_ids"] = cpus
     if cpus:
         if len(cpus) < max(threads) or not set(cpus).issubset(resources["affinity_cpus"]):
             raise ValueError("cpu_ids doit couvrir tous les threads et respecter l'affinité disponible")
@@ -451,6 +504,9 @@ def scaling_environment(config, threads):
     if resources["physical_cores"] is None:
         print("Topologie physique inconnue, vérifier les cœurs disponibles avant d'interpréter les résultats.")
 
+    # Keep the Python driver unbound when importing OpenMP-enabled libraries.
+    # Each child process receives its own affinity settings.
+    os.environ["OMP_PROC_BIND"] = "false"
     import matplotlib
     matplotlib.use("Agg")
     info = environment(config, Path(config["storage"]["directory"]))
@@ -462,6 +518,8 @@ def scaling_environment(config, threads):
         check_runtime(probe.stdout, p)
         if "--outputs" not in probe.stdout:
             raise ValueError("Recompiler semproxy pour disposer de l'option --outputs")
+        if config.get("protocol") == "workflow" and "--fsync-outputs" not in probe.stdout:
+            raise ValueError("Recompiler semproxy pour disposer de --fsync-outputs")
 
     def recorded_settings(p, setup):
         return {key: value for key, value in process_environment(p, setup).items()
@@ -469,7 +527,11 @@ def scaling_environment(config, threads):
 
     info.update(resources, executable=config["executable"], OMP_NUM_THREADS=threads,
                 simulation_environment={str(p): recorded_settings(p, config) for p in threads},
-                analysis_environment=None if config.get("protocol") == "compute" else recorded_settings(1, None))
+                analysis_environment=None if config.get("protocol") == "compute" else
+                recorded_settings(1, config if config.get("protocol") == "workflow" else None))
+    if config.get("protocol") == "workflow":
+        info.update(cache_policy="Écritures synchronisées (fsync). Relecture immédiate sans purge du cache.",
+                    timing="Temps mural du workflow complet. Post-traitement ad-hoc sur un cœur. Validation hors chronométrage.")
     return info
 
 

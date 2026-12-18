@@ -67,15 +67,15 @@ def load_config(path, experiment=None, *, check_executable=True):
         options = json.loads(path.read_text(encoding="utf-8"))
         keys = {"compare": {"precision_intervals"}, "strong": {"size", "threads"}, "weak": {"cases"}}
         required_options = keys[experiment]
-        compute_options = {"protocol", "timemax", "repetitions", "cpu_ids"}
-        compute_scaling = experiment in ("strong", "weak") and isinstance(options, dict) and "protocol" in options
-        if compute_scaling:
-            required_options = required_options | compute_options
+        scaling_options = {"protocol", "timemax", "repetitions", "cpu_ids"}
+        scaling = experiment in ("strong", "weak") and isinstance(options, dict) and "protocol" in options
+        if scaling:
+            required_options = required_options | scaling_options
         if not isinstance(options, dict) or set(options) != required_options:
             raise ValueError(f"Champs attendus dans {path} : {', '.join(sorted(required_options))}")
-        if compute_scaling:
-            if options["protocol"] != "compute":
-                raise ValueError("Le protocole de scaling doit être compute")
+        if scaling:
+            if options["protocol"] not in ("compute", "workflow"):
+                raise ValueError("Le protocole de scaling doit être compute ou workflow")
             duration = options.pop("timemax")
             if type(duration) not in (int, float) or not math.isfinite(duration) or duration < params["dt"]:
                 raise ValueError("timemax doit être fini et au moins égal à dt")

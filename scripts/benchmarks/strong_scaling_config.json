@@ -1,8 +1,8 @@
 {
-  "protocol": "compute",
+  "protocol": "workflow",
   "timemax": 0.2,
   "repetitions": 5,
   "cpu_ids": [],
-  "size": 60,
+  "size": 40,
   "threads": [1, 2, 3, 4, 5, 6]
 }
