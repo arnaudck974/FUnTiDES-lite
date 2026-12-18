@@ -15,11 +15,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PROJECT_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
 RESULTS_DIR="$PROJECT_ROOT/benchmarks/results"
 
-FIGURES_DIR="$PROJECT_ROOT/benchmark/figure"
+FIGURES_DIR="$PROJECT_ROOT/benchmarks/figure"
 CONFIG="$SCRIPT_DIR/config.json"
 COMPARE_CONFIG="$SCRIPT_DIR/compare_config.json"
 export MPLBACKEND=Agg PYTHONDONTWRITEBYTECODE=1
-for path in "$PROJECT_ROOT/benchmark" "$PROJECT_ROOT/benchmarks" "$FIGURES_DIR" "$RESULTS_DIR"; do
+for path in "$PROJECT_ROOT/benchmarks" "$FIGURES_DIR" "$RESULTS_DIR"; do
     if [[ -L "$path" || ( -e "$path" && ! -d "$path" ) ]]; then
         printf 'Répertoire attendu sans lien symbolique : %s\n' "$path" >&2
         exit 1
@@ -33,13 +33,21 @@ drivers=(benchmark_protocol benchmark compare compare scalability_model compare_
          benchmark_compression benchmark_quantization benchmark_peak compare_ppm_formats compare_ppm_workflows
          strong_scaling weak_scaling)
 
-mkdir -p -- "$FIGURES_DIR" "$RESULTS_DIR"
+mkdir -p -- "$RESULTS_DIR"
 # Use a writable lock file so exclusive locking also works on NFS.
 exec {suite_lock}>>"$RESULTS_DIR/.run_all.lock"
 if ! flock -n "$suite_lock"; then
     printf 'Impossible de verrouiller %s. Vérifier si une autre campagne tourne.\n' "$RESULTS_DIR" >&2
     exit 1
 fi
+
+# Preserve figures from suites launched before the directory was unified.
+legacy_figures="$PROJECT_ROOT/benchmark/figure"
+if [[ -d "$legacy_figures" && ! -L "$PROJECT_ROOT/benchmark" && ! -L "$legacy_figures" && ! -e "$FIGURES_DIR" ]]; then
+    mv -T -- "$legacy_figures" "$FIGURES_DIR"
+    rmdir -- "$PROJECT_ROOT/benchmark" 2>/dev/null || true
+fi
+mkdir -p -- "$FIGURES_DIR"
 
 # Find the highest suite number, including a retry interrupted during archiving.
 latest=0

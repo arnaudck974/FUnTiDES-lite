@@ -172,7 +172,9 @@ référence TP1 de la même série. Si cette référence est relancée pendant l
 reprise, la campagne CFL est aussi relancée.
 
 Les mesures et métadonnées sont dans `benchmarks/results/<campagne>/`. Les
-figures publiées sont dans `benchmark/figure/<campagne>/`. Les nouvelles
+figures publiées sont dans `benchmarks/figure/<campagne>/`. Lors du premier
+lancement utilisant ce chemin, les anciennes figures de `benchmark/figure/`
+sont déplacées si le nouveau dossier est absent. Les nouvelles
 séries reçoivent un suffixe numérique lorsqu'il existe déjà des résultats.
 Conserver les CSV, JSON, configurations et figures de la série utilisée dans
 le rapport. Les données binaires temporaires sont retirées après validation
@@ -504,7 +506,7 @@ référence médiane à un thread pour chaque type de sortie et chaque mode.
 Le nombre d'éléments par thread reste fixe. Le nombre de nœuds partagés
 par thread peut varier légèrement et le nombre de récepteurs reste constant.
 
-Avec `run_all.sh`, les figures se trouvent dans `benchmark/figure/`, sous
+Avec `run_all.sh`, les figures se trouvent dans `benchmarks/figure/`, sous
 la campagne correspondante. `--resume` reprend à la première paire incomplète.
 Les CSV complets des anciennes campagnes permettent de régénérer leurs
 figures de workflow. Pour lancer le nouveau protocole après une ancienne
